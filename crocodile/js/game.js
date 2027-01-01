@@ -6,7 +6,8 @@ export const REVEAL_MS = 30_000;
 export const READY_MS = 15_000; // скільки чекаємо на того, хто зник перед своїм ходом
 export const COLORS = 12;
 export const DEFAULTS = { play: 'teams', teams: 2, level: 'mix', time: 90, laps: 2 };
-const ALLOWED = { play: ['solo', 'teams'], teams: [2, 3, 4], level: ['easy', 'medium', 'hard', 'mix'], time: [60, 90, 120], laps: [1, 2, 3] };
+const LEVELS = ['easy', 'medium', 'hard', 'ours']; // порядок як у WORDS
+const ALLOWED = { play: ['solo', 'teams'], teams: [2, 3, 4], level: [...LEVELS, 'mix'], time: [60, 90, 120], laps: [1, 2, 3] };
 
 const cleanName = (name) => String(name ?? '').replace(/\s+/g, ' ').trim().slice(0, 14) || 'Гравець';
 
@@ -207,7 +208,7 @@ export class Game {
   }
 
   freshWord() {
-    const all = WORDS[['easy', 'medium', 'hard'].indexOf(this.s.settings.level)] ?? this.pick(WORDS);
+    const all = WORDS[LEVELS.indexOf(this.s.settings.level)] ?? this.pick(WORDS);
     let pool = all.filter((w) => !this.s.used.includes(w));
     if (!pool.length) {
       this.s.used = this.s.used.filter((w) => !all.includes(w));

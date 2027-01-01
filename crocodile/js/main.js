@@ -5,7 +5,7 @@ import { $, h, icons, croc, tooth, plural, toast, openSheet, closeSheet } from '
 import { sfx } from './sfx.js';
 
 const TEETH = 11;
-const LEVELS = { easy: 'Легкі', medium: 'Середні', hard: 'Складні', mix: 'Мікс' };
+const LEVELS = { easy: 'Легкі', medium: 'Середні', hard: 'Складні', ours: 'Наші', mix: 'Мікс' };
 const TEAMS = [
   { name: 'Зубасті', color: 1 }, { name: 'Хвостаті', color: 2 }, { name: 'Лускаті', color: 4 }, { name: 'Болотні', color: 10 },
 ];
@@ -447,7 +447,7 @@ function lobbyScreen() {
   const numbers = (...list) => list.map((n) => [n, String(n)]);
   const play = seg('play', 'Як граємо', [['teams', 'Команди'], ['solo', 'Кожен за себе']]);
   const teams = seg('teams', 'Скільки команд', numbers(2, 3, 4));
-  const level = seg('level', 'Складність слів', Object.entries(LEVELS));
+  const level = seg('level', 'Слова', Object.entries(LEVELS));
   const time = seg('time', 'Секунд на хід', numbers(60, 90, 120));
   const laps = seg('laps', 'Ходів на кожного', numbers(1, 2, 3));
   const start = h('button.btn', { onclick: () => dispatch({ t: 'start' }) });

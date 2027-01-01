@@ -165,7 +165,7 @@ label { font-weight: 800; display: grid; gap: 6px; text-align: left; }
 .setting > span { font-size: 15px; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .seg { display: flex; background: var(--mouth-deep); border-radius: 16px; padding: 4px; }
-.seg button { flex: 1; min-height: 44px; border-radius: 12px; background: none; color: var(--tooth); font-weight: 800; padding: 4px; }
+.seg button { flex: 1 0 auto; min-height: 44px; border-radius: 12px; background: none; color: var(--tooth); font-weight: 800; padding: 4px; font-size: clamp(14px, 4.2vw, 17px); }
 .seg button[aria-pressed=true] { background: var(--tooth); color: var(--ink); }
 .seg button:disabled { cursor: default; }
 
