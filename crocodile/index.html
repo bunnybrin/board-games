@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <title>Крокодил</title>
+  <meta name="description" content="Малюй, показуй, вгадуй. Гра для компанії: кожен зі свого телефона, без реєстрації.">
+  <meta name="theme-color" content="#bfebdc">
+  <meta property="og:title" content="Крокодил: заходь у кімнату">
+  <meta property="og:description" content="Малюй, показуй, вгадуй. Кожен зі свого телефона.">
+  <meta property="og:image" content="https://bunnybrin.github.io/board-games/crocodile/og.png">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="preload" href="fonts/dela-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="vendor/peerjs.min.js"></script>
+  <script type="module" src="js/main.js"></script>
+</head>
+<body>
+  <div id="app">
+    <header class="jaw jaw-top" id="jaw-top">
+      <div class="eye eye-l"><i></i></div>
+      <div class="eye eye-r"><i></i></div>
+      <div class="bar">
+        <div id="bar-left"></div>
+        <div id="bar-mid" role="timer"></div>
+        <div id="bar-right"></div>
+      </div>
+      <div class="teeth" id="teeth" aria-hidden="true"></div>
+    </header>
+    <main id="mouth"></main>
+    <footer class="jaw jaw-bottom" id="jaw-bottom">
+      <div class="teeth teeth-up" aria-hidden="true" id="teeth-up"></div>
+      <div id="actions"></div>
+    </footer>
+  </div>
+  <div id="net" role="status" hidden></div>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <dialog id="sheet"></dialog>
+  <noscript>Для гри потрібен JavaScript.</noscript>
+</body>
+</html>
