@@ -72,7 +72,7 @@ svg { display: block; }
   display: grid; grid-template-columns: 1fr 74px 1fr; align-items: center;
   color: var(--tooth); font-weight: 900; font-size: 15px; line-height: 1.1;
 }
-#bar-left { padding-left: 8px; max-width: 86px; }
+#bar-left { white-space: nowrap; padding-left: 8px; max-width: 86px; }
 #bar-left small { display: block; font-size: 12px; font-weight: 800; color: #dff5dd; }
 #bar-mid { text-align: center; font: 400 27px/1 var(--display); font-variant-numeric: tabular-nums; }
 #bar-right { display: flex; justify-content: flex-end; gap: 4px; }
@@ -138,7 +138,24 @@ label { font-weight: 800; display: grid; gap: 6px; text-align: left; }
 .join .btn { width: auto; }
 .error { background: var(--blush); color: #7a0f2c; border-radius: 14px; padding: 10px 14px; }
 
+/* ---- Вибір гри ---- */
+.games { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.game { display: grid; justify-items: center; align-content: start; gap: 4px; padding: 12px 8px; border-radius: 22px; background: rgb(255 253 242 / .13); color: var(--tooth); text-align: center; line-height: 1.2; transition: transform .1s; }
+.game b { font: 400 17px/1.1 var(--display); }
+.game small { font-size: 14px; text-wrap: balance; }
+.game[aria-pressed=true] { background: var(--tooth); color: var(--ink); box-shadow: inset 0 0 0 4px var(--sun); }
+.game:not(:disabled):active { transform: scale(.97); }
+.game:disabled { cursor: default; }
+.game-art { display: flex; height: 50px; align-items: flex-end; }
+.game-art .croc { width: 46px; height: 46px; }
+.game-art .croc:nth-child(2) { width: 50px; height: 50px; z-index: 1; margin: 0 -10px; }
+.game-art .croc:not(:nth-child(2)):not(:only-child) { width: 36px; height: 36px; }
+
 /* ---- Лобі ---- */
+.options { display: grid; gap: 14px; }
+.ask { background: var(--mouth-deep); border-radius: 20px; padding: 12px; display: grid; gap: 8px; }
+.ask .field { font-family: inherit; font-weight: 800; letter-spacing: 0; font-size: 16px; padding: 0 14px; }
+.ask .btn { padding-inline: 14px; font-size: 16px; }
 .invite { display: flex; gap: 14px; align-items: center; background: var(--tooth); color: var(--ink); border-radius: 24px; padding: 14px; }
 .invite .qr { width: 132px; flex: none; }
 .qr svg { width: 100%; height: auto; }
@@ -207,6 +224,31 @@ label { font-weight: 800; display: grid; gap: 6px; text-align: left; }
 .name-btn { display: flex; align-items: center; gap: 8px; min-height: 54px; padding: 6px 12px 6px 8px; border-radius: 16px; background: var(--tooth); color: var(--ink); font-weight: 800; text-align: left; overflow-wrap: anywhere; line-height: 1.1; }
 .name-btn:active { background: var(--sun); }
 .clock { font: 400 clamp(90px, 30vw, 150px)/1 var(--display); font-variant-numeric: tabular-nums; }
+
+/* ---- Хто з нас? ---- */
+.question { display: grid; gap: 10px; justify-items: center; text-align: center; }
+.question h2 { font-size: clamp(23px, 7vw, 32px); }
+.question.small h2 { font-size: 19px; line-height: 1.2; }
+.name-btn[aria-pressed=true] { background: var(--sun); box-shadow: inset 0 0 0 3px var(--tooth); }
+#actions p { text-align: center; color: var(--tooth); }
+.voters { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.voters span { opacity: .35; transition: .25s; }
+.voters .done { opacity: 1; transform: translateY(-3px); }
+.faces { display: flex; justify-content: center; }
+.faces .big-croc { width: min(140px, 36vw); animation: pop .5s cubic-bezier(.3, 1.6, .5, 1); }
+.faces .big-croc:not(:only-child) { width: min(100px, 27vw); }
+.chosen { font-size: clamp(28px, 9vw, 44px); overflow-wrap: anywhere; }
+.votes { list-style: none; padding: 0; width: 100%; display: grid; gap: 6px; }
+.votes li { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 6px 14px; border-radius: 16px; background: rgb(255 253 242 / .13); text-align: left; }
+.votes .top { background: var(--sun); color: var(--ink); }
+.votes b { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.1; }
+.votes span { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 3px; max-width: 60%; }
+.votes span svg:not(.croc) { width: 15px; height: 24px; fill: var(--tooth); }
+.votes .croc { width: 28px; height: 28px; }
+.reader { background: rgb(255 253 242 / .13); border-radius: 16px; padding: 8px 16px; }
+.history { list-style: none; padding: 0; width: 100%; display: grid; gap: 6px; text-align: left; }
+.history li { display: grid; gap: 2px; padding: 9px 14px; border-radius: 16px; background: rgb(255 253 242 / .13); line-height: 1.25; }
+.history b { color: var(--sun); font-weight: 900; }
 
 /* ---- Результат ---- */
 .reveal h2 { font-size: clamp(30px, 9vw, 46px); overflow-wrap: anywhere; }
