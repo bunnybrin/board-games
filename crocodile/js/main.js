@@ -1,12 +1,14 @@
 import qrcode from '../vendor/qrcode.js';
-import { Game } from './game.js';
+import { Game, VERSION, startBlocker } from './game.js';
 import { HostRoom, GuestLink } from './net.js';
-import { Board, INKS, ERASER, WIDTHS } from './board.js';
 import { $, h, icons, croc, tooth, plural, toast, openSheet, closeSheet } from './ui.js';
 import { sfx } from './sfx.js';
 
 const TEETH = 11;
-const MODES = { draw: 'Малюнок', show: 'Жести', mix: 'Мікс' };
+const LEVELS = { easy: 'Легкі', medium: 'Середні', hard: 'Складні', mix: 'Мікс' };
+const TEAMS = [
+  { name: 'Зубасті', color: 1 }, { name: 'Хвостаті', color: 2 }, { name: 'Лускаті', color: 4 }, { name: 'Болотні', color: 10 },
+];
 const app = $('#app');
 const mouth = $('#mouth');
 const actions = $('#actions');
@@ -28,7 +30,6 @@ let link = null;
 let ticker = 0;
 let view = null;
 let deadline = 0;
-let boardTurn = null;
 let busy = ''; // текст на головній, поки з'єднуємось
 let problem = '';
 
@@ -45,10 +46,9 @@ function receive(msg) {
       store.set('croc-session', { ...store.get('croc-session'), pid: msg.pid });
       break;
     }
-    case 'state': return setView(msg.v);
-    case 'board': if (msg.turn === boardTurn) board.reset(msg.strokes); break;
-    case 'draw': if (msg.turn === boardTurn) board.apply(msg.op); break;
-    case 'near': toast(`«${msg.text}»: майже, дуже близько!`); break;
+    case 'state':
+      if (msg.v.v !== VERSION) return goHome('Версії гри різні. Онови сторінку на всіх телефонах.');
+      return setView(msg.v);
     case 'replaced': return goHome('Цю гру відкрито в іншій вкладці.');
     case 'closed': return goHome('Ведучий закрив кімнату.');
   }
@@ -57,13 +57,6 @@ function receive(msg) {
 function startHost({ code, token, hostId, name, saved }) {
   const fresh = !saved;
   let waiting = fresh;
-  const emit = (pid, msg, except) => {
-    for (const p of game.s.players) {
-      if ((pid && p.id !== pid) || p.id === except) continue;
-      if (p.id === hostId) receive(msg);
-      else room.send(p.id, msg);
-    }
-  };
   const onChange = () => {
     if (!game || waiting) return;
     store.set('croc-game', game.s);
@@ -71,12 +64,12 @@ function startHost({ code, token, hostId, name, saved }) {
     setView(game.view(hostId));
   };
   const boot = () => {
-    game = new Game({ code, hostId, saved, onChange, emit });
+    game = new Game({ code, hostId, saved, onChange });
     waiting = false;
     setHash(code);
     store.set('croc-session', { role: 'host', code, token, hostId });
     if (fresh) game.join(hostId, name);
-    else { boardTurn = game.s.turn?.id ?? null; board.reset(structuredClone(game.s.turn?.strokes ?? [])); onChange(); }
+    else onChange();
     ticker = setInterval(() => game.tick(), 250);
   };
   const giveUp = fresh && setTimeout(() => goHome('Не вдалося створити кімнату. Перевір інтернет і спробуй ще раз.'), 15_000);
@@ -100,7 +93,6 @@ function startHost({ code, token, hostId, name, saved }) {
         room.bind(conn, pid);
         conn.send({ t: 'welcome', pid });
         conn.send({ t: 'state', v: game.view(pid) });
-        if (game.s.turn?.strokes.length) conn.send({ t: 'board', turn: game.s.turn.id, strokes: game.s.turn.strokes });
       } else if (msg?.t === 'leave') {
         const { pid } = conn;
         room.conns.delete(pid);
@@ -135,8 +127,6 @@ function teardown() {
   clearInterval(ticker);
   const [r, l] = [room, link];
   game = room = link = view = null;
-  boardTurn = null;
-  board.reset();
   store.set('croc-session', null);
   store.set('croc-game', null);
   netBanner('');
@@ -177,7 +167,6 @@ addEventListener('pointermove', (e) => {
   look(Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)));
 }, { passive: true });
 
-const board = new Board(look);
 const freshTeeth = () => $('#teeth').replaceChildren(...Array.from({ length: TEETH }, tooth));
 freshTeeth();
 $('#teeth-up').append(...Array.from({ length: TEETH - 1 }, tooth));
@@ -211,13 +200,11 @@ function screenKey() {
 
 function build() {
   if (!view) return busy ? busyScreen() : homeScreen();
-  const mine = view.turn?.pid === view.me;
+  const role = view.turn?.role;
   switch (view.phase) {
     case 'lobby': return lobbyScreen();
-    case 'choose': return mine ? chooseScreen() : waitScreen();
-    case 'play':
-      if (view.turn.mode === 'draw') return mine ? drawScreen() : guessScreen();
-      return mine ? actScreen() : watchScreen();
+    case 'ready': return role === 'actor' ? readyScreen() : waitScreen();
+    case 'play': return role === 'actor' ? actScreen() : watchScreen();
     case 'reveal': return revealScreen();
     default: return finalScreen();
   }
@@ -259,11 +246,14 @@ function setView(next) {
   view = next;
   const t = next.turn;
   deadline = performance.now() + (t?.left ?? 0);
-  if ((t?.id ?? null) !== boardTurn) { boardTurn = t?.id ?? null; board.reset(); }
   if (prev && (prev.phase !== next.phase || prev.turn?.id !== t?.id)) {
-    if (next.phase === 'choose' && t.pid === next.me) sfx.turn();
-    if (next.phase === 'reveal') t.result === 'guessed' ? sfx.good() : sfx.bad();
+    if (next.phase === 'ready' && t.pid === next.me) sfx.turn();
+    if (next.phase === 'reveal') sfx.bad();
     if (next.phase === 'final') sfx.good();
+  } else if (prev && t && t.log.length > prev.turn.log.length) {
+    const { word, ok } = t.log.at(-1);
+    if (ok) sfx.good(); else sfx.nope();
+    if (t.role !== 'actor') toast(ok ? `Вгадано: ${word}` : `Пропуск: ${word}`, 1500);
   }
   render();
 }
@@ -282,11 +272,10 @@ function renderBar() {
 
 let lastSecond = null;
 function tickClock() {
-  const timed = view?.phase === 'choose' || view?.phase === 'play';
-  const left = Math.max(0, deadline - performance.now());
+    const left = Math.max(0, deadline - performance.now());
   const seconds = Math.ceil(left / 1000);
   const playing = view?.phase === 'play';
-  $('#bar-mid').textContent = timed && !current.clock ? seconds : '';
+  $('#bar-mid').textContent = playing && !current.clock ? seconds : '';
   if (current.clock) current.clock.textContent = seconds;
   app.classList.toggle('hurry', playing && seconds <= 10);
   if (current.onSecond && seconds !== lastSecond) current.onSecond(seconds);
@@ -309,9 +298,37 @@ const isHost = () => view.me === view.hostId;
 const ranked = () => [...view.players].sort((a, b) => b.score - a.score);
 const points = (n) => plural(n, 'очко', 'очки', 'очок');
 const who = (pid) => h('div.who', {}, croc(person(pid).color), h('b', {}, person(pid).name));
+const teamPlay = () => view.settings.play === 'teams';
+const members = (i) => view.players.filter((p) => p.team === i);
+const rankedTeams = () => TEAMS.map((team, i) => ({ ...team, i, score: view.teamScores[i] ?? 0 }))
+  .filter((team) => members(team.i).length).sort((a, b) => b.score - a.score);
 
-const scoreList = (final = false) => h(`ol.scores${final ? '.final' : ''}`, {}, ranked().map((p) => h(`li${p.online ? '' : '.off'}`, {},
-  croc(p.color), h('b', {}, p.name), h('strong', {}, p.score))));
+const scoreList = (final = false) => h(`ol.scores${final ? '.final' : ''}`, {}, teamPlay()
+  ? rankedTeams().map((team) => h('li', {}, croc(team.color),
+    h('b', {}, team.name, h('small', {}, members(team.i).map((p) => p.name).join(', '))), h('strong', {}, team.score)))
+  : ranked().map((p) => h(`li${p.online ? '' : '.off'}`, {}, croc(p.color), h('b', {}, p.name), h('strong', {}, p.score))));
+
+/** Слова цього ходу. Суперники можуть торкнутись слова й змінити рішення. */
+function wordLog() {
+  const el = h('div.log');
+  let drawn = '';
+  return {
+    el,
+    update(v) {
+      const { log, role } = v.turn;
+      const key = JSON.stringify(log);
+      if (key === drawn) return;
+      drawn = key;
+      const judge = role === 'judge';
+      el.replaceChildren(...log.map((entry, i) => h(`button.entry${entry.ok ? '.ok' : ''}`, {
+        disabled: !judge, 'aria-pressed': judge && String(entry.ok), onclick: () => dispatch({ t: 'judge', i }),
+      }, entry.ok ? icons.check() : icons.cross(), h('span', { 'aria-hidden': 'true' }, entry.word),
+      h('span.sr', {}, `${entry.word}: ${entry.ok ? 'вгадано' : 'не зараховано'}`),
+      entry.by && croc(person(entry.by).color))).reverse());
+    },
+  };
+}
+const solved = (v) => v.turn.log.filter((entry) => entry.ok).length;
 
 function roomUrl() { return `${location.origin}${location.pathname}#${view.code}`; }
 
@@ -341,18 +358,18 @@ const inviteCard = () => h('div.invite', {}, qr(), h('div.info', {},
   h('button.btn', { onclick: share }, 'Поділитися')));
 
 const rules = () => h('ul.rules', {},
-  h('li', {}, 'Гравці ходять по черзі. Хто ходить, обирає одне з трьох слів: легке на 1 очко, середнє на 2, складне на 3.'),
-  h('li', {}, 'Малюнок: малюй пальцем, інші бачать усе наживо й пишуть здогадки. Букви та цифри не малюємо.'),
-  h('li', {}, 'Жести: відклади телефон і показуй тілом, без слів і звуків. Решта вгадує вголос.'),
-  h('li', {}, 'Якщо слово вгадали вголос, той, хто ходить, натискає ім’я переможця.'),
-  h('li', {}, 'Очки за слово отримують обоє: хто вгадав і хто показував.'),
+  h('li', {}, 'Гравці ходять по черзі. Слова з’являються по одному: вгадали, і одразу наступне, поки не вийде час.'),
+  h('li', {}, 'Пояснюй своїми словами. Не можна називати саме слово, спільнокореневі та переклад.'),
+  h('li', {}, 'Решта вгадує вголос. Вгадали? Той, хто пояснює, натискає «Вгадали!». Слово не йде? «Пропустити», це без штрафу.'),
+  h('li', {}, 'У командах вгадує лише своя команда. Суперники бачать слово на своїх телефонах і стежать за чесністю: торкнись слова у списку, щоб скасувати або зарахувати його.'),
+  h('li', {}, 'Кожен за себе: за слово по очку отримують і хто вгадав, і хто пояснював.'),
   h('li', {}, 'Зуби вгорі показують час. Випали всі: хід закінчено.'));
 
 function openMenu() {
   const act = (label, msg) => h('button.btn.dark', { onclick() { closeSheet(); dispatch(msg); } }, label);
   openSheet('Кімната', inviteCard(),
     h('details', {}, h('summary', { style: 'padding:8px 0;cursor:pointer' }, 'Як грати'), rules()),
-    isHost() && ['choose', 'play'].includes(view.phase) && act('Пропустити цей хід', { t: 'skip' }),
+    isHost() && ['ready', 'play'].includes(view.phase) && act(view.phase === 'play' ? 'Завершити цей хід' : 'Пропустити цей хід', { t: 'skip' }),
     isHost() && view.turn && act('Завершити гру й показати рахунок', { t: 'finish' }),
     h('button.btn.dark', { onclick: leave }, 'Вийти з кімнати'));
 }
@@ -388,7 +405,7 @@ function homeScreen() {
   };
   const el = h('form.screen.home', { onsubmit(e) { e.preventDefault(); if (invited) join(invited); else if (codeInput.value) joinTyped(); else create(); } },
     h('h1', { 'aria-label': 'Крокодил' }, [...'Крокодил'].map((ch, i) => h('span', { 'aria-hidden': 'true', style: `--i:${i}` }, ch))),
-    h('p', {}, invited ? 'Тебе кличуть грати. Напиши ім’я й заходь.' : 'Малюй, показуй, вгадуй. Кожен зі свого телефона.'),
+    h('p', {}, invited ? 'Тебе кличуть грати. Напиши ім’я й заходь.' : 'Пояснюй, вгадуй, перемагай. Кожен зі свого телефона.'),
     message && h('div.error', { role: 'alert' }, message),
     h('label', {}, 'Твоє ім’я', name),
     !invited && h('label', {}, 'Кімната вже є?', h('div.join', {}, codeInput, h('button.btn.plain', { type: 'button', onclick: joinTyped }, 'Зайти'))),
@@ -416,10 +433,10 @@ function busyScreen() {
 
 function lobbyScreen() {
   busy = '';
-  const people = h('ul.people');
   const title = h('h3');
-  const shown = new Map();
+  const people = h('div');
   const host = isHost();
+  const shown = new Set();
   const seg = (key, label, options) => {
     const buttons = options.map(([value, text]) => h('button', { disabled: !host, onclick: () => dispatch({ t: 'settings', [key]: value }) }, text));
     return {
@@ -427,206 +444,192 @@ function lobbyScreen() {
       update: (v) => buttons.forEach((b, i) => b.setAttribute('aria-pressed', String(options[i][0] === v.settings[key]))),
     };
   };
-  const segs = [
-    seg('mode', 'Як показуємо слова', Object.entries(MODES)),
-    seg('time', 'Секунд на слово', [[60, '60'], [90, '90'], [120, '120']]),
-    seg('laps', 'Ходів на кожного', [[1, '1'], [2, '2'], [3, '3']]),
-  ];
+  const numbers = (...list) => list.map((n) => [n, String(n)]);
+  const play = seg('play', 'Як граємо', [['teams', 'Команди'], ['solo', 'Кожен за себе']]);
+  const teams = seg('teams', 'Скільки команд', numbers(2, 3, 4));
+  const level = seg('level', 'Складність слів', Object.entries(LEVELS));
+  const time = seg('time', 'Секунд на хід', numbers(60, 90, 120));
+  const laps = seg('laps', 'Ходів на кожного', numbers(1, 2, 3));
   const start = h('button.btn', { onclick: () => dispatch({ t: 'start' }) });
+
+  const chip = (v, p, tag = 'span', props = {}) => {
+    const el = h(`${tag}.chip${p.online ? '' : '.off'}${shown.has(p.id) ? '' : '.new'}`, props, croc(p.color), p.name + (p.id === v.me ? ' (ти)' : ''));
+    shown.add(p.id);
+    return el;
+  };
+  const teamCard = (v, i) => {
+    const mine = v.players.find((p) => p.id === v.me)?.team === i;
+    return h(`div.team${mine ? '.mine' : ''}`, {},
+      h('div.team-head', {}, croc(TEAMS[i].color), h('b', {}, TEAMS[i].name),
+        mine ? h('span', {}, 'твоя') : h('button.mini', { onclick: () => dispatch({ t: 'team', team: i }) }, 'Перейти')),
+      h('div.people', {}, v.players.filter((p) => p.team === i).map((p) => (host
+        ? chip(v, p, 'button', { 'aria-label': `${p.name}: в іншу команду`, onclick: () => dispatch({ t: 'team', pid: p.id, team: (i + 1) % v.settings.teams }) })
+        : chip(v, p)))));
+  };
+  let drawn = '';
   return {
-    el: h('div.screen', {}, inviteCard(), title, people, segs[0].el, h('div.pair', {}, segs[1].el, segs[2].el)),
+    el: h('div.screen', {}, inviteCard(), title, play.el, people, teams.el, level.el, h('div.pair', {}, time.el, laps.el)),
     actions: [start],
     update(v) {
-      const ready = v.players.filter((p) => p.online).length;
+      const inTeams = v.settings.play === 'teams';
       title.textContent = `У пащі ${plural(v.players.length, 'гравець', 'гравці', 'гравців')}`;
-      for (const [id, li] of shown) if (!v.players.some((p) => p.id === id)) { li.remove(); shown.delete(id); }
-      for (const p of v.players) {
-        if (!shown.has(p.id)) {
-          const li = h('li', {}, croc(p.color), h('span', {}, p.name + (p.id === v.me ? ' (ти)' : '')));
-          shown.set(p.id, li);
-          people.append(li);
-        }
-        shown.get(p.id).classList.toggle('off', !p.online);
+      const key = JSON.stringify([v.players, inTeams, v.settings.teams]);
+      if (key !== drawn) {
+        drawn = key;
+        people.replaceChildren(...(inTeams ? [
+          h('div.teams', {}, Array.from({ length: v.settings.teams }, (_, i) => teamCard(v, i))),
+          host && v.players.length > 2 ? h('div.team-tools', {}, h('span', {}, 'Торкнись гравця, щоб перекинути його'), h('button.mini', { onclick: () => dispatch({ t: 'shuffle' }) }, 'Перемішати')) : '',
+        ] : [h('div.people', {}, v.players.map((p) => chip(v, p)))]));
       }
-      segs.forEach((s) => s.update(v));
-      start.disabled = !host || ready < 2;
-      start.textContent = !host ? 'Чекаємо, поки ведучий почне' : ready < 2 ? 'Чекаємо на друзів' : 'Почати гру';
+      teams.el.hidden = !inTeams;
+      for (const s of [play, teams, level, time, laps]) s.update(v);
+      const blocker = startBlocker(v.players, v.settings);
+      start.disabled = !host || Boolean(blocker);
+      start.textContent = blocker === 'players' ? 'Чекаємо на друзів'
+        : blocker === 'teams' ? 'Треба 2 команди, де хоча б по двоє'
+          : host ? 'Почати гру' : 'Чекаємо, поки ведучий почне';
     },
   };
 }
 
-function chooseScreen() {
+function readyScreen() {
   const t = view.turn;
   return {
     el: h('div.screen.center', {},
+      croc(person(t.pid).color, 'big-croc'),
       h('h2', {}, 'Твій хід!'),
-      h('p', {}, h('span.mode-tag', {}, t.mode === 'draw' ? 'Малюй пальцем' : 'Показуй жестами')),
-      h('div.options', {}, t.options.map((word, i) => h('button.option', { onclick: () => dispatch({ t: 'pick', i }) },
-        h('b', {}, word), h('span.pts', {}, h('strong', {}, i + 1), points(i + 1).split(' ')[1]))))),
+      h('p', {}, 'Пояснюй слова, але не називай їх. ',
+        t.team === null ? 'Вгадують усі.' : `Вгадує твоя команда: ${TEAMS[t.team].name}.`),
+      scoreList()),
+    actions: [h('button.btn', { onclick: () => dispatch({ t: 'go' }) }, 'Поїхали!')],
   };
 }
 
 function waitScreen() {
   const t = view.turn;
+  const note = t.team === null ? '' : t.role === 'judge'
+    ? `Вгадують ${TEAMS[t.team].name}. Ти бачитимеш слово: стеж, щоб усе чесно.`
+    : 'Це твоя команда, готуйся вгадувати!';
   return {
     el: h('div.screen.center', {},
       croc(person(t.pid).color, 'big-croc chew'),
       h('h2', {}, person(t.pid).name),
-      h('p', {}, 'обирає слово. Далі буде ', h('span.mode-tag', {}, t.mode === 'draw' ? 'малюнок' : 'жести')),
+      h('p', {}, 'готується пояснювати'),
+      note && h('p', {}, note),
       scoreList()),
   };
 }
 
-const openAward = () => openSheet('Хто вгадав?', nameButtons(),
-  h('button.btn.plain', { onclick() { closeSheet(); dispatch({ t: 'giveup' }); } }, 'Ніхто, здаюсь'));
+const got = (pid) => { closeSheet(); dispatch({ t: 'got', n: view.turn.n, pid }); };
+const pass = () => dispatch({ t: 'pass', n: view.turn.n });
+// У командах вгадує лише своя команда, тож ім'я не питаємо.
+const claim = () => (teamPlay() ? got() : openSheet('Хто вгадав?', nameButtons()));
 
-const nameButtons = () => h('div.names', {}, view.players.filter((p) => p.id !== view.me).map((p) => h('button.name-btn', {
-  onclick() { closeSheet(); dispatch({ t: 'award', pid: p.id }); },
-}, croc(p.color), p.name)));
+const nameButtons = () => h('div.names', {}, view.players.filter((p) => p.id !== view.me)
+  .map((p) => h('button.name-btn', { onclick: () => got(p.id) }, croc(p.color), p.name)));
 
-function feedBox(emptyText) {
-  const el = h('div.feed', { 'aria-live': 'polite' });
-  let drawn = '';
+/** Слово, що підстрибує, коли змінюється. */
+function wordBox() {
+  const el = h('span.word');
+  let n = 0;
   return {
     el,
     update(v) {
-      const key = JSON.stringify(v.turn.feed);
-      if (key === drawn) return;
-      drawn = key;
-      el.replaceChildren(...(v.turn.feed.length
-        ? [...v.turn.feed].reverse().map((g) => h('span', {}, croc(person(g.pid).color), h('em', {}, g.text)))
-        : [h('p', {}, emptyText)]));
+      if (v.turn.n === n) return;
+      n = v.turn.n;
+      el.textContent = v.turn.word;
+      el.classList.remove('pop');
+      void el.offsetWidth;
+      el.classList.add('pop');
     },
   };
 }
 
-function drawScreen() {
-  const t = view.turn;
-  const canvas = h('canvas.mine', { 'aria-label': 'Полотно для малювання' });
-  const send = (op) => dispatch({ t: 'draw', turn: t.id, op });
-  board.attach(canvas);
-  board.listen(canvas, send);
-  board.color = 0;
-  board.width = 0;
-  const names = ['чорний', 'червоний', 'помаранчевий', 'жовтий', 'зелений', 'синій', 'фіолетовий', 'коричневий'];
-  const swatches = INKS.slice(0, ERASER).map((c, i) => h('button.swatch', { style: `--c:${c}`, 'aria-label': names[i], onclick: () => choose(i) }));
-  const eraser = h('button.tool', { 'aria-label': 'Гумка', onclick: () => choose(ERASER) }, icons.eraser());
-  const widths = WIDTHS.map((_, i) => h('button.tool', { 'aria-label': `Товщина ${i + 1}`, onclick() { board.width = i; sync(); } },
-    h('b', { style: `width:${[6, 12, 22][i]}px;height:${[6, 12, 22][i]}px` })));
-  let penWidth = 0;
-  const choose = (i) => {
-    if (i === ERASER && board.color !== ERASER) { penWidth = board.width; board.width = 2; }
-    if (i !== ERASER && board.color === ERASER) board.width = penWidth;
-    board.color = i;
-    sync();
-  };
+let wordHidden = false; // вибір гравця лишається на всі слова ходу
+function actScreen() {
+  wordHidden = false;
+  const word = wordBox();
+  const hint = h('small');
+  const card = h('button.peek', { onclick() { wordHidden = !wordHidden; sync(); } }, word.el, hint);
   const sync = () => {
-    [...swatches, eraser].forEach((b, i) => b.setAttribute('aria-pressed', String(i === board.color)));
-    widths.forEach((b, i) => b.setAttribute('aria-pressed', String(i === board.width)));
+    card.classList.toggle('closed', wordHidden);
+    hint.textContent = wordHidden ? 'Торкнись, щоб побачити слово' : 'Торкнись, щоб сховати';
   };
   sync();
-  const feed = feedBox('Тут з’являться здогадки');
+  const count = h('h3');
+  const log = wordLog();
+  const teams = teamPlay();
+  const skip = h('button.btn.plain', { onclick: pass }, 'Пропустити');
   return {
-    el: h('div.screen.fit', {}, h('p.task', {}, 'Малюй: ', h('span.word', {}, t.word)), h('div.paper', {}, canvas), feed.el),
-    actions: [
-      h('div.tools', {}, swatches, eraser),
-      h('div.tools', {}, widths,
-        h('button.tool', { 'aria-label': 'Скасувати штрих', onclick: () => board.command('undo', send) }, icons.undo()),
-        h('button.tool', { 'aria-label': 'Стерти все', onclick: () => board.command('clear', send) }, icons.trash()),
-        h('button.btn', { onclick: openAward }, 'Вгадали!')),
-    ],
-    update: feed.update,
-  };
-}
-
-function guessScreen() {
-  const t = view.turn;
-  const canvas = h('canvas', { role: 'img', 'aria-label': 'Малюнок' });
-  board.attach(canvas);
-  const mask = h('div.mask');
-  const feed = feedBox('Пиши здогадку або кричи вголос');
-  const input = h('input.field', { placeholder: 'Що це?', maxlength: 40, autocomplete: 'off', autocorrect: 'off', autocapitalize: 'off', spellcheck: 'false', enterkeyhint: 'send', 'aria-label': 'Твоя здогадка' });
-  const form = h('form.guess', {
-    onsubmit(e) {
-      e.preventDefault();
-      const text = input.value.trim();
-      if (!text) return;
-      dispatch({ t: 'guess', text });
-      input.value = '';
-      input.focus();
-      sfx.nope();
-      form.classList.remove('nope');
-      void form.offsetWidth;
-      form.classList.add('nope');
-    },
-  }, input, h('button.btn', { 'aria-label': 'Надіслати' }, icons.send()));
-  return {
-    el: h('div.screen.fit', {}, mask, h('div.paper', {}, canvas), feed.el),
-    actions: [form],
+    el: h('div.screen', {}, card, !teams && h('h3', {}, 'Хто вгадав?'), !teams && nameButtons(), count, log.el),
+    actions: [teams ? h('div.btn-row', {}, skip, h('button.btn', { onclick: claim }, 'Вгадали!')) : skip],
     update(v) {
-      const letters = v.turn.mask ?? '';
-      mask.setAttribute('aria-label', `Малює ${person(t.pid).name}. Букв: ${letters.replace(/[ '-]/g, '').length}`);
-      mask.replaceChildren(...[...letters].map((ch) => h(/[ '-]/.test(ch) ? 'i.gap' : 'i', {}, ch === '_' ? '' : ch)));
-      feed.update(v);
+      word.update(v);
+      log.update(v);
+      count.textContent = `Вгадано: ${solved(v)}`;
     },
-  };
-}
-
-function actScreen() {
-  const t = view.turn;
-  const word = h('span.word', {}, t.word);
-  const hint = h('span', {}, 'Тримай, щоб підглянути слово');
-  const show = (on) => () => peek.replaceChildren(on ? word : hint);
-  const peek = h('button.peek', {
-    onpointerdown: show(true), onpointerup: show(false), onpointercancel: show(false), onpointerleave: show(false),
-    onkeydown: (e) => { if (e.key === ' ' || e.key === 'Enter') show(true)(); }, onkeyup: show(false), onblur: show(false),
-    oncontextmenu: (e) => e.preventDefault(),
-  }, hint);
-  return {
-    el: h('div.screen', {}, h('h2', { style: 'text-align:center' }, 'Показуй!'), peek,
-      h('h3', { style: 'margin-top:8px' }, 'Хто вгадав?'), nameButtons()),
-    actions: [h('button.btn.dark', { onclick: () => dispatch({ t: 'giveup' }) }, 'Ніхто, здаюсь')],
   };
 }
 
 function watchScreen() {
+  const t = view.turn;
+  const judge = t.role === 'judge';
   const clock = h('div.clock', {}, '');
+  const word = wordBox();
+  const log = wordLog();
+  const count = h('h3');
   return {
     clock,
-    el: h('div.screen.center', {}, who(view.turn.pid), h('p', {}, h('span.mode-tag', {}, 'показує жестами')), clock,
-      h('p', {}, `Дивись і кричи відповідь! На кону ${points(view.turn.level + 1).replace(' ', '\u00a0')}.`)),
+    el: h('div.screen.center', {}, who(t.pid), h('p', {}, h('span.mode-tag', {}, 'пояснює')), clock,
+      judge
+        ? h('div.spy-card', {}, h('p', {}, `${TEAMS[t.team].name} вгадують`), word.el)
+        : h('p', {}, t.team === null ? 'Слухай і кричи відповідь!' : 'Це твоя команда: кричи відповідь!'),
+      count, judge && h('p.tip', {}, 'Нечесно? Торкнись слова, щоб скасувати'), log.el),
+    update(v) {
+      if (judge) word.update(v);
+      log.update(v);
+      count.textContent = `Вгадано: ${solved(v)}`;
+    },
   };
 }
 
 function revealScreen() {
   const t = view.turn;
-  const good = t.result === 'guessed';
-  const stamp = { guessed: 'Вгадано!', timeout: 'Час вийшов', giveup: 'Ніхто не вгадав', skipped: 'Хід пропущено' }[t.result];
-  const canvas = t.mode === 'draw' && h('canvas', { role: 'img', 'aria-label': 'Малюнок' });
-  if (canvas) board.attach(canvas);
-  const canSkip = isHost() || t.pid === view.me;
+  const canSkip = isHost() || t.role === 'actor';
   const next = h('button.btn', { disabled: !canSkip, onclick: () => dispatch({ t: 'next' }) });
+  const total = h('h2');
+  const log = wordLog();
+  const scores = h('div.scores-box');
   return {
-    el: h(`div.screen.center.reveal${canvas ? '.fit' : ''}`, {},
-      h('span.stamp' + (good ? '' : '.sad'), {}, stamp),
-      h('h2.word', {}, t.word),
-      good && h('div.gains', {}, [t.by, t.pid].map((pid) => h('span.gain', {}, croc(person(pid).color), person(pid).name, h('strong', {}, `+${t.level + 1}`)))),
-      canvas ? h('div.paper', {}, canvas) : scoreList()),
+    el: h('div.screen.center.reveal', {},
+      h('span.stamp', {}, t.result === 'timeout' ? 'Час вийшов' : 'Хід завершено'),
+      t.team === null ? who(t.pid) : h('div.who', {}, croc(TEAMS[t.team].color), h('b', {}, TEAMS[t.team].name)),
+      total,
+      t.role === 'judge' && h('p.tip', {}, 'Торкнись слова, щоб скасувати або зарахувати'),
+      log.el, scores),
     actions: [next],
+    update(v) {
+      const n = solved(v);
+      total.textContent = n ? plural(n, 'слово', 'слова', 'слів') : 'Жодного слова';
+      log.update(v);
+      scores.replaceChildren(scoreList());
+    },
     onSecond(s) { next.textContent = canSkip ? `Далі (${s})` : `Далі за ${s}`; },
   };
 }
 
 function finalScreen() {
-  const list = ranked();
-  const winners = list.filter((p) => p.score === list[0].score);
-  const nobody = list[0].score === 0;
+  const teams = teamPlay();
+  const list = teams ? rankedTeams() : ranked();
+  const top = list[0].score;
+  const winners = list.filter((x) => x.score === top);
+  const nobody = top <= 0;
+  const verb = teams ? 'перемагають' : 'перемагає';
   return {
-    tongue: false,
     el: h('div.screen.center.winner', {},
       nobody ? croc(0, 'big-croc') : croc(winners[0].color, 'big-croc', true),
-      h('h2', {}, nobody ? 'Крокодил лишився голодним' : winners.map((p) => p.name).join(' і ')),
-      h('p', {}, nobody ? 'Цього разу без очок.' : winners.length > 1 ? 'Нічия, корона одна на всіх!' : `перемагає! ${points(list[0].score)}`),
+      h('h2', {}, nobody ? 'Крокодил лишився голодним' : winners.map((x) => x.name).join(' і ')),
+      h('p', {}, nobody ? 'Цього разу без очок.' : winners.length > 1 ? 'Нічия, корона одна на всіх!' : `${verb}! ${points(top)}`),
       scoreList(!nobody)),
     actions: [isHost()
       ? h('button.btn', { onclick: () => dispatch({ t: 'again' }) }, 'Грати ще')
@@ -668,7 +671,7 @@ const session = store.get('croc-session');
 const linked = hashCode();
 if (session && (!linked || linked === session.code)) {
   const saved = session.role === 'host' && store.get('croc-game');
-  if (saved) startHost({ ...session, saved });
+  if (saved?.v === VERSION) startHost({ ...session, saved });
   else if (session.role === 'guest' && session.pid) {
     busy = `Повертаємось у кімнату ${session.code}…`;
     startGuest({ code: session.code, pid: session.pid, patient: true, name: localStorage.getItem('croc-name') ?? '' });

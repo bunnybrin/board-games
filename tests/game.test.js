@@ -1,118 +1,150 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Game, normalize, applyOp, CHOOSE_MS, REVEAL_MS } from '../crocodile/js/game.js';
+import { Game, startBlocker, READY_MS, REVEAL_MS } from '../crocodile/js/game.js';
 import { WORDS } from '../crocodile/js/words.js';
 
-function setup(names = ['Оля', 'Тарас', 'Ірина'], settings = { mode: 'draw', laps: 1, time: 60 }) {
+function setup(names = ['Оля', 'Тарас', 'Ірина'], settings = { play: 'solo', laps: 1, time: 60 }) {
   let clock = 0;
-  const sent = [];
   const game = new Game({
     code: '1234', hostId: 'p0', now: () => clock, random: () => 0.3,
-    onChange() {}, emit: (...a) => sent.push(a),
+    onChange() {},
   });
   names.forEach((n, i) => game.join(`p${i}`, n));
   game.handle('p0', { t: 'settings', ...settings });
-  return { game, sent, pass: (ms) => { clock += ms; game.tick(); } };
+  return { game, pass: (ms) => { clock += ms; game.tick(); } };
 }
 
 test('слова: без повторів і достатньо на вечір', () => {
   const all = WORDS.flat();
   assert.deepEqual(all.filter((w, i) => all.indexOf(w) !== i), []);
   for (const level of WORDS) assert.ok(level.length >= 100, String(level.length));
-  for (const w of all) assert.ok(normalize(w).length > 1, w);
 });
 
-test('порівняння здогадок терпиме до апострофів, ґ, пробілів і латинських двійників', () => {
-  assert.equal(normalize("М'яч"), normalize('мяч'));
-  assert.equal(normalize('Ґудзик '), normalize('гудзик'));
-  assert.equal(normalize('kit'.replace('t', 'т')), normalize('кіт'));
-});
+const TEAMS = { play: 'teams', teams: 2, laps: 1, time: 60 };
+const four = () => setup(['Оля', 'Тарас', 'Ірина', 'Юля'], TEAMS); // p0,p2 проти p1,p3
 
-test('повна гра: вгадування, очки, черга, фінал', () => {
-  const { game } = setup();
+test('кожен за себе: слова йдуть по одному, поки є час', () => {
+  const { game, pass } = setup();
   game.handle('p1', { t: 'start' });
   assert.equal(game.s.phase, 'lobby', 'почати може лише ведучий');
   game.handle('p0', { t: 'start' });
-  assert.equal(game.s.turn.pid, 'p0');
-  game.handle('p1', { t: 'pick', i: 2 });
-  assert.equal(game.s.phase, 'choose', 'слово обирає лише той, хто ходить');
-  game.handle('p0', { t: 'pick', i: 2 });
-  const { word } = game.s.turn;
-  game.handle('p0', { t: 'guess', text: word });
-  assert.equal(game.s.phase, 'play', 'собі підказувати не можна');
-  game.handle('p2', { t: 'guess', text: word.toUpperCase() });
+  assert.equal(game.s.phase, 'ready');
+  game.handle('p1', { t: 'go' });
+  assert.equal(game.s.phase, 'ready', 'стартує лише той, хто ходить');
+  game.handle('p0', { t: 'go' });
+  const first = game.s.turn.word;
+  game.handle('p0', { t: 'got', n: 1, pid: 'p0' });
+  assert.equal(game.s.turn.n, 1, 'не можна зарахувати собі');
+  game.handle('p0', { t: 'got', n: 1, pid: 'p2' });
+  assert.equal(game.s.phase, 'play');
+  assert.notEqual(game.s.turn.word, first);
+  game.handle('p0', { t: 'got', n: 2, pid: 'p1' });
+  game.handle('p0', { t: 'got', n: 2, pid: 'p1' });
+  assert.equal(game.s.turn.n, 3, 'подвійний дотик не зараховує наступне слово');
+  game.handle('p0', { t: 'pass', n: 3 });
+  assert.deepEqual(game.s.players.map((p) => p.score), [2, 1, 1]);
+  pass(60_001);
   assert.equal(game.s.phase, 'reveal');
-  assert.deepEqual(game.s.players.map((p) => p.score), [3, 0, 3]);
+  assert.deepEqual(game.s.turn.log.map((e) => e.ok), [true, true, false, false]);
   game.handle('p0', { t: 'next' });
   assert.equal(game.s.turn.pid, 'p1');
-  game.handle('p1', { t: 'pick', i: 0 });
-  game.handle('p1', { t: 'award', pid: 'p1' });
-  assert.equal(game.s.phase, 'play', 'не можна зарахувати собі');
-  game.handle('p1', { t: 'award', pid: 'p0' });
-  game.handle('p1', { t: 'next' });
-  game.handle('p2', { t: 'pick', i: 0 });
-  game.handle('p2', { t: 'giveup' });
-  game.handle('p0', { t: 'next' });
-  assert.equal(game.s.phase, 'final');
-  assert.deepEqual(game.s.players.map((p) => p.score), [4, 1, 3]);
 });
 
-test('слово бачить лише той, хто ходить', () => {
-  const { game } = setup();
+test('команди: черга, очки команді, зараховує лише той, хто ходить', () => {
+  const { game, pass } = four();
   game.handle('p0', { t: 'start' });
-  assert.equal(game.view('p1').turn.options, null);
-  game.handle('p0', { t: 'pick', i: 1 });
+  const order = [];
+  while (game.s.phase !== 'final') {
+    const t = game.s.turn;
+    order.push(t.pid);
+    game.handle(t.pid, { t: 'go' });
+    if (t.pid === 'p0') {
+      game.handle('p1', { t: 'got', n: 1 });
+      assert.equal(t.n, 1);
+      game.handle('p0', { t: 'got', n: 1 });
+      game.handle('p0', { t: 'got', n: 2 });
+    }
+    pass(60_001);
+    pass(REVEAL_MS + 1);
+  }
+  assert.deepEqual(order, ['p0', 'p1', 'p2', 'p3']);
+  assert.deepEqual(game.s.teamScores, [2, 0]);
+});
+
+test('команди різного розміру ходять порівну', () => {
+  const { game } = setup(['А', 'Б', 'В', 'Г', 'Ґ'], TEAMS);
+  game.handle('p0', { t: 'start' });
+  const turns = [0, 0];
+  while (game.s.phase !== 'final') { turns[game.s.turn.team]++; game.handle('p0', { t: 'skip' }); }
+  assert.deepEqual(turns, [3, 3]);
+});
+
+test('слово бачать той, хто ходить, і суперники, але не своя команда', () => {
+  const { game } = four();
+  game.handle('p0', { t: 'start' });
+  game.handle('p0', { t: 'go' });
   const { word } = game.s.turn;
   assert.equal(game.view('p0').turn.word, word);
-  assert.ok(!JSON.stringify(game.view('p1')).includes(word));
-  assert.match(game.view('p1').turn.mask, /^[_ '-]+$/);
+  assert.equal(game.view('p1').turn.word, word);
+  assert.ok(!JSON.stringify(game.view('p2')).includes(word));
 });
 
-test('таймери: автовибір, підказка, кінець часу, наступний хід', () => {
+test('суперники можуть скасувати або зарахувати слово', () => {
+  const { game, pass } = four();
+  game.handle('p0', { t: 'start' });
+  game.handle('p0', { t: 'go' });
+  game.handle('p0', { t: 'got', n: 1 });
+  game.handle('p2', { t: 'judge', i: 0 });
+  assert.equal(game.s.teamScores[0], 1, 'своя команда нічого не змінює');
+  game.handle('p1', { t: 'judge', i: 0 });
+  assert.equal(game.s.teamScores[0], 0);
+  pass(60_001);
+  game.handle('p3', { t: 'judge', i: 1 });
+  assert.equal(game.s.teamScores[0], 1, 'встигли на останній секунді');
+});
+
+test('лобі: склад команд', () => {
+  const { game } = four();
+  assert.equal(startBlocker(game.s.players, game.s.settings), null);
+  game.handle('p1', { t: 'team', team: 0, pid: 'p3' });
+  assert.equal(game.player('p3').team, 1, 'чужих пересуває лише ведучий');
+  game.handle('p3', { t: 'team', team: 0 });
+  assert.equal(startBlocker(game.s.players, game.s.settings), 'teams');
+  game.handle('p0', { t: 'start' });
+  assert.equal(game.s.phase, 'lobby');
+  game.handle('p0', { t: 'shuffle' });
+  assert.equal(game.s.players.filter((p) => p.team === 0).length, 2);
+  game.handle('p0', { t: 'settings', teams: 4 });
+  game.handle('p3', { t: 'team', team: 3 });
+  game.handle('p0', { t: 'settings', teams: 2 });
+  assert.ok(game.s.players.every((p) => p.team < 2));
+});
+
+test('складність слів береться з налаштувань', () => {
+  const { game } = setup(undefined, { play: 'solo', level: 'hard' });
+  game.random = Math.random;
+  game.handle('p0', { t: 'start' });
+  game.handle('p0', { t: 'go' });
+  for (let n = 1; n <= 20; n++) {
+    assert.ok(WORDS[2].includes(game.s.turn.word));
+    game.handle('p0', { t: 'pass', n });
+  }
+});
+
+test('хто відпав, пропускає хід, а повернувшись, зберігає місце', () => {
   const { game, pass } = setup();
   game.handle('p0', { t: 'start' });
-  pass(CHOOSE_MS + 1);
-  assert.equal(game.s.phase, 'play');
-  game.s.turn.word = 'крокодил';
-  pass(31_000);
-  assert.equal(game.view('p1').turn.mask.replaceAll('_', '').length, 1);
-  pass(30_000);
-  assert.equal(game.s.turn.result, 'timeout');
-  pass(REVEAL_MS + 1);
-  assert.equal(game.s.turn.pid, 'p1');
-});
-
-test('хто відпав — пропускає хід, повернувся — зберіг очки', () => {
-  const { game } = setup();
-  game.handle('p0', { t: 'start' });
-  game.player('p1').score = 5;
   game.leave('p1');
   game.handle('p0', { t: 'skip' });
   assert.equal(game.s.turn.pid, 'p2');
+  game.leave('p2');
   assert.equal(game.join('new-id', 'тарас'), 'p1');
-  assert.equal(game.player('p1').score, 5);
-  game.handle('p0', { t: 'skip' });
+  pass(READY_MS + 1);
   assert.equal(game.s.turn.pid, 'p1');
+  assert.equal(game.player('p2').turns, 0);
 });
 
-test('однакові імена й підказка «майже»', () => {
-  const { game, sent } = setup(['Оля', 'Оля']);
-  assert.equal(game.player('p1').name, 'Оля 2');
-  game.handle('p0', { t: 'start' });
-  game.handle('p0', { t: 'pick', i: 0 });
-  game.s.turn.word = 'жираф';
-  game.handle('p1', { t: 'guess', text: 'жирав' });
-  assert.equal(sent.at(-1)[1].t, 'near');
-  assert.equal(game.s.phase, 'play');
-});
-
-test('малювання: некоректні дії відкидаються', () => {
-  const strokes = [];
-  assert.ok(applyOp(strokes, { k: 'start', c: 1, w: 1, p: [1, 2] }));
-  assert.ok(applyOp(strokes, { k: 'move', p: [3, 4] }));
-  assert.deepEqual(strokes[0].p, [1, 2, 3, 4]);
-  assert.equal(applyOp(strokes, { k: 'move', p: ['x', 1] }), false);
-  assert.equal(applyOp(strokes, { k: 'start', c: 'red', w: 1, p: [1, 2] }), false);
-  assert.ok(applyOp(strokes, { k: 'undo' }));
-  assert.equal(strokes.length, 0);
+test('однакові імена отримують номер', () => {
+  const { game } = setup(['Оля', 'оля']);
+  assert.equal(game.player('p1').name, 'оля 2');
 });

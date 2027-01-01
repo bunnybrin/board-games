@@ -1,67 +1,47 @@
 // Правила гри без мережі й DOM. Живе тільки на телефоні, що створив кімнату.
 import { WORDS } from './words.js';
 
-export const CHOOSE_MS = 20_000;
-export const REVEAL_MS = 10_000;
+export const VERSION = 2; // змінюй, коли міняється формат стану чи повідомлень
+export const REVEAL_MS = 30_000;
+export const READY_MS = 15_000; // скільки чекаємо на того, хто зник перед своїм ходом
 export const COLORS = 12;
-export const DEFAULTS = { mode: 'mix', time: 90, laps: 2 };
-const ALLOWED = { mode: ['draw', 'show', 'mix'], time: [60, 90, 120], laps: [1, 2, 3] };
-const MAX_COORDS = 40_000;
+export const DEFAULTS = { play: 'teams', teams: 2, level: 'mix', time: 90, laps: 2 };
+const ALLOWED = { play: ['solo', 'teams'], teams: [2, 3, 4], level: ['easy', 'medium', 'hard', 'mix'], time: [60, 90, 120], laps: [1, 2, 3] };
 
-// Латинські двійники кириличних літер: на деяких розкладках їх не відрізнити.
-const TWINS = { a: 'а', c: 'с', e: 'е', i: 'і', ï: 'ї', k: 'к', o: 'о', p: 'р', x: 'х', y: 'у' };
-
-export function normalize(text) {
-  return String(text).toLowerCase()
-    .replace(/[aceiïkopxy]/g, (ch) => TWINS[ch])
-    .replace(/ґ/g, 'г')
-    .replace(/[^а-яіїє0-9]/g, '');
-}
-
-export function distance(a, b) {
-  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
-  for (let i = 1; i <= a.length; i++) {
-    const next = [i];
-    for (let j = 1; j <= b.length; j++) {
-      next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
-    }
-    row = next;
-  }
-  return row[b.length];
-}
-
-const isLetter = (ch) => /[\p{L}\p{N}]/u.test(ch);
 const cleanName = (name) => String(name ?? '').replace(/\s+/g, ' ').trim().slice(0, 14) || 'Гравець';
 
-/** Застосовує одну дію малювання до масиву штрихів. Повертає false, якщо дія некоректна. */
-export function applyOp(strokes, op) {
-  if (!op) return false;
-  if (op.k === 'undo') { strokes.pop(); return true; }
-  if (op.k === 'clear') { strokes.length = 0; return true; }
-  if (!Array.isArray(op.p) || op.p.length % 2 || op.p.length > 4000 || !op.p.every(Number.isFinite)) return false;
-  if (op.k === 'start') {
-    if (!Number.isInteger(op.c) || !Number.isInteger(op.w)) return false;
-    strokes.push({ c: op.c, w: op.w, p: op.p.slice() });
-    return true;
-  }
-  if (op.k === 'move' && strokes.length) { strokes.at(-1).p.push(...op.p); return true; }
-  return false;
+/** Чому ще не можна починати: 'players' | 'teams' | null. */
+export function startBlocker(players, settings) {
+  const online = players.filter((p) => p.online);
+  if (online.length < 2) return 'players';
+  if (settings.play === 'solo') return null;
+  const sizes = Array.from({ length: settings.teams }, (_, i) => online.filter((p) => p.team === i).length).filter(Boolean);
+  return sizes.length >= 2 && Math.min(...sizes) >= 2 ? null : 'teams';
 }
 
 export class Game {
-  /** emit(pid | null, message, exceptPid) — null означає «всім». */
-  constructor({ code, hostId, saved, onChange, emit, now = Date.now, random = Math.random }) {
-    Object.assign(this, { onChange, emit, now, random });
+  /** onChange викликається після кожної зміни стану. */
+  constructor({ code, hostId, saved, onChange, now = Date.now, random = Math.random }) {
+    Object.assign(this, { onChange, now, random });
     this.s = saved ?? {
-      code, hostId, phase: 'lobby', settings: { ...DEFAULTS }, players: [], turn: null, turnNo: 0, used: [],
+      v: VERSION, code, hostId, phase: 'lobby', settings: { ...DEFAULTS }, players: [],
+      teamScores: [], teamTurns: [], teamGoal: 0, turn: null, turnNo: 0, used: [],
     };
     // Після перезавантаження ведучого всі гості мають під'єднатись заново.
     if (saved) for (const p of this.s.players) p.online = p.id === this.s.hostId;
   }
 
+  get teamPlay() { return this.s.settings.play === 'teams'; }
   player(pid) { return this.s.players.find((p) => p.id === pid); }
   online() { return this.s.players.filter((p) => p.online); }
   pick(arr) { return arr[Math.floor(this.random() * arr.length)]; }
+
+  smallestTeam() {
+    const sizes = Array.from({ length: this.s.settings.teams }, (_, i) => this.s.players.filter((p) => p.team === i).length);
+    // Посеред гри новачок іде лише в команду, яка вже грає.
+    const open = sizes.map((_, i) => i).filter((i) => this.s.phase === 'lobby' || sizes[i] > 0);
+    return open.reduce((best, i) => (sizes[i] < sizes[best] ? i : best), open[0] ?? 0);
+  }
 
   /** Повертає id гравця: старий, якщо людина повернулась, або новий. */
   join(pid, rawName) {
@@ -78,9 +58,11 @@ export class Game {
     const taken = new Set(this.s.players.map((p) => p.color));
     let color = 0;
     while (taken.has(color) && color < COLORS - 1) color++;
+    const team = this.smallestTeam();
     // Хто прийшов посеред гри, не наздоганяє пропущені кола.
-    const turns = this.s.players.length ? Math.min(...this.s.players.map((p) => p.turns)) : 0;
-    this.s.players.push({ id: pid, name: unique, color, score: 0, turns, online: true });
+    const peers = this.s.players.filter((p) => !this.teamPlay || p.team === team);
+    const turns = peers.length ? Math.min(...peers.map((p) => p.turns)) : 0;
+    this.s.players.push({ id: pid, name: unique, color, team, score: 0, turns, online: true });
     this.onChange();
     return pid;
   }
@@ -93,47 +75,70 @@ export class Game {
     this.onChange();
   }
 
+  /** Суперник того, хто ходить: бачить слово й може виправити результат. */
+  isJudge(pid) {
+    return this.teamPlay && Boolean(this.s.turn) && this.player(pid)?.team !== this.s.turn.team;
+  }
+
   handle(pid, msg) {
     const { s } = this;
     const t = s.turn;
     const isHost = pid === s.hostId;
     const isActor = t?.pid === pid;
+    const playing = s.phase === 'play';
     if (!this.player(pid)) return;
     switch (msg?.t) {
       case 'settings':
         if (!isHost || s.phase !== 'lobby') return;
         for (const key of Object.keys(ALLOWED)) if (ALLOWED[key].includes(msg[key])) s.settings[key] = msg[key];
+        for (const p of s.players) if (p.team >= s.settings.teams) { p.team = -1; p.team = this.smallestTeam(); }
         return this.onChange();
-      case 'start':
-        if (!isHost || s.phase !== 'lobby' || this.online().length < 2) return;
-        s.players = this.online();
-        for (const p of s.players) { p.score = 0; p.turns = 0; }
-        s.turnNo = 0;
-        return this.nextTurn();
-      case 'pick':
-        if (s.phase === 'choose' && isActor && t.options[msg.i]) this.startPlay(msg.i);
+      case 'team': {
+        const target = this.player(msg.pid ?? pid);
+        if (s.phase !== 'lobby' || !target || (target.id !== pid && !isHost)) return;
+        if (!Number.isInteger(msg.team) || msg.team < 0 || msg.team >= s.settings.teams) return;
+        target.team = msg.team;
+        return this.onChange();
+      }
+      case 'shuffle': {
+        if (!isHost || s.phase !== 'lobby') return;
+        const order = [...s.players];
+        for (let i = order.length - 1; i > 0; i--) {
+          const j = Math.floor(this.random() * (i + 1));
+          [order[i], order[j]] = [order[j], order[i]];
+        }
+        order.forEach((p, i) => { p.team = i % s.settings.teams; });
+        return this.onChange();
+      }
+      case 'start': return isHost && s.phase === 'lobby' ? this.start() : undefined;
+      case 'go':
+        if (s.phase === 'ready' && isActor) this.startPlay();
         return;
-      case 'guess':
-        if (s.phase === 'play' && t.mode === 'draw' && !isActor) this.guess(pid, msg.text);
+      // msg.n: номер слова, щоб подвійний дотик не зачепив наступне.
+      case 'got': {
+        if (!playing || !isActor || msg.n !== t.n) return;
+        if (this.teamPlay) return this.solve(null);
+        if (msg.pid !== pid && this.player(msg.pid)) this.solve(msg.pid);
         return;
-      case 'award':
-        if (s.phase === 'play' && isActor && msg.pid !== pid && this.player(msg.pid)) this.reveal('guessed', msg.pid);
-        return;
-      case 'giveup':
-        if (s.phase === 'play' && isActor) this.reveal('giveup');
-        return;
-      case 'draw':
-        if (s.phase !== 'play' || t.mode !== 'draw' || !isActor || msg.turn !== t.id) return;
-        if (msg.op?.p && t.strokes.reduce((n, st) => n + st.p.length, msg.op.p.length) > MAX_COORDS) return;
-        if (applyOp(t.strokes, msg.op)) this.emit(null, { t: 'draw', turn: t.id, op: msg.op }, pid);
-        return;
+      }
+      case 'pass':
+        if (!playing || !isActor || msg.n !== t.n) return;
+        t.log.push({ word: t.word, ok: false, by: null });
+        return this.nextWord();
+      case 'judge': {
+        const entry = t?.log[msg.i];
+        if (!entry || !['play', 'reveal'].includes(s.phase) || !this.isJudge(pid)) return;
+        entry.ok = !entry.ok;
+        this.addScore(entry, entry.ok ? 1 : -1);
+        return this.onChange();
+      }
       case 'next':
         if (s.phase === 'reveal' && (isHost || isActor)) this.nextTurn();
         return;
       case 'skip':
         if (!isHost) return;
-        if (s.phase === 'choose') this.nextTurn();
-        else if (s.phase === 'play') this.reveal('skipped');
+        if (s.phase === 'ready') this.nextTurn();
+        else if (playing) this.endTurn('stopped');
         return;
       case 'finish':
         if (isHost && s.phase !== 'lobby') this.finish();
@@ -145,65 +150,93 @@ export class Game {
     }
   }
 
+  start() {
+    const { s } = this;
+    if (startBlocker(s.players, s.settings)) return;
+    s.players = this.online();
+    for (const p of s.players) { p.score = 0; p.turns = 0; }
+    s.teamScores = Array(s.settings.teams).fill(0);
+    s.teamTurns = Array(s.settings.teams).fill(0);
+    // Команди ходять порівну, навіть якщо в одній більше людей.
+    const sizes = s.teamScores.map((_, i) => s.players.filter((p) => p.team === i).length);
+    s.teamGoal = Math.max(...sizes) * s.settings.laps;
+    s.turnNo = 0;
+    this.nextTurn();
+  }
+
+  activeTeams() {
+    return this.s.teamTurns.map((_, i) => i)
+      .filter((i) => this.s.teamTurns[i] < this.s.teamGoal && this.online().some((p) => p.team === i));
+  }
+
+  nextActor() {
+    const least = (list, turns) => list.reduce((best, x) => (best === undefined || turns(x) < turns(best) ? x : best), undefined);
+    if (!this.teamPlay) return least(this.online().filter((p) => p.turns < this.s.settings.laps), (p) => p.turns);
+    const team = least(this.activeTeams(), (i) => this.s.teamTurns[i]);
+    return least(this.online().filter((p) => p.team === team), (p) => p.turns);
+  }
+
   nextTurn() {
     const { s } = this;
-    const waiting = this.online().filter((p) => p.turns < s.settings.laps);
-    if (!waiting.length) return this.finish();
-    const least = Math.min(...waiting.map((p) => p.turns));
-    const actor = waiting.find((p) => p.turns === least);
+    const actor = this.nextActor();
+    if (!actor) return this.finish();
     actor.turns++;
+    if (this.teamPlay) s.teamTurns[actor.team]++;
     s.turnNo++;
-    s.phase = 'choose';
+    s.phase = 'ready';
     s.turn = {
       id: `${s.turnNo}-${Math.floor(this.random() * 1e6)}`,
       pid: actor.id,
-      mode: s.settings.mode === 'mix' ? this.pick(['draw', 'show']) : s.settings.mode,
-      options: WORDS.map((_, level) => this.freshWord(level)),
-      word: null, level: 0, hints: [], strokes: [], feed: [], result: null, by: null,
-      endsAt: this.now() + CHOOSE_MS,
+      team: this.teamPlay ? actor.team : null,
+      n: 0, word: null, log: [], result: null,
+      endsAt: this.now() + READY_MS,
     };
     this.onChange();
   }
 
-  freshWord(level) {
-    let pool = WORDS[level].filter((w) => !this.s.used.includes(w));
+  startPlay() {
+    this.s.phase = 'play';
+    this.s.turn.endsAt = this.now() + this.s.settings.time * 1000;
+    this.nextWord();
+  }
+
+  nextWord() {
+    const t = this.s.turn;
+    Object.assign(t, { n: t.n + 1, word: this.freshWord() });
+    this.onChange();
+  }
+
+  freshWord() {
+    const all = WORDS[['easy', 'medium', 'hard'].indexOf(this.s.settings.level)] ?? this.pick(WORDS);
+    let pool = all.filter((w) => !this.s.used.includes(w));
     if (!pool.length) {
-      this.s.used = this.s.used.filter((w) => !WORDS[level].includes(w));
-      pool = WORDS[level];
+      this.s.used = this.s.used.filter((w) => !all.includes(w));
+      pool = all;
     }
     const word = this.pick(pool);
     this.s.used.push(word);
     return word;
   }
 
-  startPlay(level) {
+  addScore(entry, points) {
     const t = this.s.turn;
-    Object.assign(t, { word: t.options[level], level, endsAt: this.now() + this.s.settings.time * 1000 });
-    this.s.phase = 'play';
-    this.onChange();
+    if (t.team !== null) this.s.teamScores[t.team] += points;
+    else for (const id of [entry.by, t.pid]) this.player(id).score += points;
   }
 
-  guess(pid, raw) {
+  solve(by) {
     const t = this.s.turn;
-    const text = String(raw ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
-    const a = normalize(text);
-    const b = normalize(t.word);
-    if (!a) return;
-    if (a === b) return this.reveal('guessed', pid);
-    const allowed = b.length >= 8 ? 2 : b.length >= 4 ? 1 : 0;
-    if (distance(a, b) <= allowed) this.emit(pid, { t: 'near', text });
-    t.feed = [...t.feed, { pid, text }].slice(-20);
-    this.onChange();
+    const entry = { word: t.word, ok: true, by };
+    t.log.push(entry);
+    this.addScore(entry, 1);
+    this.nextWord();
   }
 
-  reveal(result, by = null) {
-    const { s } = this;
-    const t = s.turn;
-    if (result === 'guessed') {
-      for (const id of [by, t.pid]) this.player(id).score += t.level + 1;
-    }
-    Object.assign(t, { result, by, endsAt: this.now() + REVEAL_MS });
-    s.phase = 'reveal';
+  endTurn(result) {
+    const t = this.s.turn;
+    t.log.push({ word: t.word, ok: false, by: null, late: true });
+    Object.assign(t, { result, endsAt: this.now() + REVEAL_MS });
+    this.s.phase = 'reveal';
     this.onChange();
   }
 
@@ -218,47 +251,36 @@ export class Game {
     const t = s.turn;
     if (!t) return;
     const left = t.endsAt - this.now();
-    if (s.phase === 'choose' && left <= 0) {
+    if (s.phase === 'ready' && left <= 0) {
       const actor = this.player(t.pid);
-      if (actor.online) return this.startPlay(Math.floor(this.random() * 3));
-      actor.turns--; // повернеться — походить
+      if (actor.online) return; // готується, не підганяємо
+      actor.turns--; // повернеться, то походить
+      if (t.team !== null) s.teamTurns[t.team]--;
+      s.turnNo--;
       return this.nextTurn();
     }
-    if (s.phase === 'play') {
-      if (left <= 0) return this.reveal('timeout');
-      if (t.mode === 'draw') this.maybeHint(1 - left / (s.settings.time * 1000));
-    }
+    if (s.phase === 'play' && left <= 0) return this.endTurn('timeout');
     if (s.phase === 'reveal' && left <= 0) this.nextTurn();
   }
 
-  maybeHint(elapsed) {
-    const t = this.s.turn;
-    const spots = [...t.word].flatMap((ch, i) => (isLetter(ch) ? [i] : []));
-    const due = spots.length < 4 ? 0 : (elapsed >= 0.5 ? 1 : 0) + (elapsed >= 0.75 && spots.length >= 6 ? 1 : 0);
-    if (t.hints.length >= due) return;
-    t.hints.push(this.pick(spots.filter((i) => !t.hints.includes(i))));
-    this.onChange();
-  }
-
-  /** Те, що можна бачити конкретному гравцю. Слово потрапляє лише до того, хто ходить. */
+  /** Те, що можна бачити конкретному гравцю: слово не потрапляє до тих, хто вгадує. */
   view(pid) {
     const { s } = this;
     const t = s.turn;
-    const online = this.online();
-    const remaining = online.reduce((n, p) => n + Math.max(0, s.settings.laps - p.turns), 0);
-    const knows = t && (t.pid === pid || s.phase === 'reveal');
+    const remaining = this.teamPlay
+      ? this.activeTeams().reduce((n, i) => n + s.teamGoal - s.teamTurns[i], 0)
+      : this.online().reduce((n, p) => n + Math.max(0, s.settings.laps - p.turns), 0);
+    const role = t && (t.pid === pid ? 'actor' : this.isJudge(pid) ? 'judge' : 'guesser');
     return {
-      code: s.code, me: pid, hostId: s.hostId, phase: s.phase, settings: s.settings,
-      players: s.players.map(({ id, name, color, score, online: on }) => ({ id, name, color, score, online: on })),
+      v: VERSION, code: s.code, me: pid, hostId: s.hostId, phase: s.phase, settings: s.settings,
+      players: s.players.map(({ id, name, color, team, score, online }) => ({ id, name, color, team, score, online })),
+      teamScores: s.teamScores,
       turn: t && {
-        id: t.id, pid: t.pid, mode: t.mode, level: t.level, result: t.result, by: t.by,
+        id: t.id, pid: t.pid, team: t.team, role, n: t.n, result: t.result,
         no: s.turnNo, total: s.turnNo + remaining,
         left: Math.max(0, t.endsAt - this.now()),
-        feed: t.feed.slice(-12),
-        options: s.phase === 'choose' && t.pid === pid ? t.options : null,
-        word: knows ? t.word : null,
-        mask: s.phase === 'play' && t.mode === 'draw'
-          ? [...t.word].map((ch, i) => (isLetter(ch) && !t.hints.includes(i) ? '_' : ch)).join('') : null,
+        log: t.log,
+        word: s.phase === 'play' && role !== 'guesser' ? t.word : null,
       },
     };
   }

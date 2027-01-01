@@ -27,10 +27,8 @@ export const icons = {
   sound: icon('<path d="M4 9.5v5h3.5L12 19V5L7.5 9.500z" fill="currentColor"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6a8 8 0 0 1 0 12"/>'),
   mute: icon('<path d="M4 9.5v5h3.5L12 19V5L7.5 9.500z" fill="currentColor"/><path d="m16 9.5 5 5m0-5-5 5"/>'),
   menu: icon('<path d="M4 6.500h16M4 12h16M4 17.500h16"/>'),
-  send: icon('<path d="M5 12h14M13 6l6 6-6 6"/>'),
-  undo: icon('<path d="M9 5 4 10l5 5"/><path d="M4 10h10a5.5 5.5 0 0 1 0 11h-3"/>'),
-  trash: icon('<path d="M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13"/>'),
-  eraser: icon('<path d="m14 4 6 6-9.5 9.500H8L3.5 15z"/><path d="m9 9.5 6 6"/>'),
+  check: icon('<path d="m4.5 12.5 5 5 10-11"/>'),
+  cross: icon('<path d="m6 6 12 12M18 6 6 18"/>'),
 };
 
 const PALETTE = ['#5fd068', '#ffb02e', '#57b8ff', '#ff7a9c', '#b58cff', '#f2e14c', '#3fd6c1', '#ff8a4c', '#c5d1d8', '#e08ae8', '#a4d65e', '#d9a273'];
